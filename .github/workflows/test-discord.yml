@@ -15,7 +15,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request
+          import json, os, urllib.request, urllib.error
 
           payload = {
               "username": "CROSSLIVE Updates",
@@ -32,12 +32,18 @@ jobs:
           }
 
           request = urllib.request.Request(
-              os.environ["DISCORD_WEBHOOK_URL"],
-              data=json.dumps(payload).encode(),
-              headers={"Content-Type": "application/json"},
+              os.environ["DISCORD_WEBHOOK_URL"] + "?wait=true",
+              data=json.dumps(payload, ensure_ascii=False).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "CROSSLIVE-Release-Notifier/1.0"
+              },
               method="POST"
           )
 
-          with urllib.request.urlopen(request, timeout=30):
-              print("Test OK")
+          try:
+              with urllib.request.urlopen(request, timeout=30):
+                  print("Test OK")
+          except urllib.error.HTTPError as error:
+              raise SystemExit(f"Discord notification failed (HTTP {error.code}).")
           PY
