@@ -1,72 +1,139 @@
 name: CROSSLIVE updates to Discord
+
 on:
   release:
     types: [published]
+
 permissions:
   contents: read
+
 concurrency:
   group: crosslive-discord-release-${{ github.event.release.id }}
   cancel-in-progress: false
+
 jobs:
   announce:
-    # Only the initial publication, not edits or manual re-runs.
     if: ${{ github.run_attempt == 1 && !github.event.release.draft }}
     runs-on: ubuntu-latest
+
     steps:
       - name: Send release notification
         env:
           GH_TOKEN: ${{ github.token }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+
         shell: bash
         run: |
           python3 - <<'PY'
           import json, os, re, urllib.parse, urllib.request, urllib.error
+
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
               event = json.load(event_file)["release"]
-          # Read the published release again so assets/digests come from the live API.
+
           repo = os.environ["GITHUB_REPOSITORY"]
           release_id = int(event["id"])
-          api = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/{release_id}", headers={
-              "Accept":"application/vnd.github+json","Authorization":"Bearer "+os.environ["GH_TOKEN"],
-              "X-GitHub-Api-Version":"2022-11-28","User-Agent":"CROSSLIVE-Release-Notifier/1.0"})
+
+          api = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases/{release_id}",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "CROSSLIVE-Release-Notifier/1.0"
+              }
+          )
+
           with urllib.request.urlopen(api, timeout=30) as response:
               release = json.load(response)
+
           if release.get("draft") or release.get("tag_name") != event.get("tag_name"):
               raise SystemExit("Release no longer matches the published event.")
+
           tag = release["tag_name"]
+
           if not re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
-              raise SystemExit("Expected release tag v0.1.35 or 0.1.35")
+              raise SystemExit("Invalid release tag.")
+
           version = tag.removeprefix("v")
           assets = release.get("assets", [])
           name = f"CROSSLIVE-{version}.apk"
-          matches = [a for a in assets if a.get("name") == name and a.get("state") == "uploaded"]
+
+          matches = [
+              a for a in assets
+              if a.get("name") == name and a.get("state") == "uploaded"
+          ]
+
           if len(matches) != 1:
               raise SystemExit("Publish the release only after uploading the official APK.")
+
           apk = matches[0]
+
           if not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", apk.get("digest") or ""):
               raise SystemExit("APK digest unavailable. Verify release assets before announcing.")
+
           url = apk["browser_download_url"]
           parsed = urllib.parse.urlsplit(url)
-          expected = f"/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}/{name}"
-          if parsed.scheme != "https" or parsed.netloc != "github.com" or parsed.path.lower()!=expected.lower() or parsed.query or parsed.fragment:
+          expected = f"/{repo}/releases/download/{tag}/{name}"
+
+          if (
+              parsed.scheme != "https"
+              or parsed.netloc != "github.com"
+              or parsed.path.lower() != expected.lower()
+              or parsed.query
+              or parsed.fragment
+          ):
               raise SystemExit("Unexpected APK link.")
+
           webhook = os.environ.get("DISCORD_WEBHOOK_URL", "")
           w = urllib.parse.urlsplit(webhook)
-          if w.scheme != "https" or w.netloc != "discord.com" or not re.fullmatch(r"/api/webhooks/[0-9]+/[A-Za-z0-9_.-]+", w.path) or w.query or w.fragment:
+
+          if (
+              w.scheme != "https"
+              or w.netloc != "discord.com"
+              or not re.fullmatch(r"/api/webhooks/[0-9]+/[A-Za-z0-9_.-]+", w.path)
+              or w.query
+              or w.fragment
+          ):
               raise SystemExit("Configure the DISCORD_WEBHOOK_URL repository secret.")
+
           if version == "0.1.35":
-              aliases = [a for a in assets if a.get("name") == f"CROSSAPP-{version}.apk" and a.get("state") == "uploaded"]
-              if len(aliases)!=1 or aliases[0].get("digest") != apk.get("digest"):
+              aliases = [
+                  a for a in assets
+                  if a.get("name") == f"CROSSAPP-{version}.apk"
+                  and a.get("state") == "uploaded"
+              ]
+
+              if len(aliases) != 1 or aliases[0].get("digest") != apk.get("digest"):
                   raise SystemExit("0.1.35 migration requires both identical APK filenames.")
+
           notes = (release.get("body") or "").strip()
+
           if not notes:
               notes = "🇨🇿 Podrobnosti na GitHubu.\n🇬🇧 See GitHub for details."
+
           if len(notes) > 3200:
               notes = notes[:3200] + "\n…"
+
           preview = bool(release.get("prerelease"))
-          kind = "Testovací verze / Preview" if preview else "Nová aktualizace / New update"
-          update_text = ("Povol testovací aktualizace v aplikaci. / Enable preview updates in the app." if preview else
-              "Otevři CROSSLIVE a zkontroluj aktualizace. / Open CROSSLIVE and check for updates.")
+
+          kind = (
+              "Testovací verze / Preview"
+              if preview else
+              "Nová aktualizace / New update"
+          )
+
+          download_page = (
+              release["html_url"]
+              if preview else
+              f"https://github.com/{repo}/releases/latest"
+          )
+
+          update_text = (
+              "Povol testovací aktualizace v aplikaci. / Enable preview updates in the app."
+              if preview else
+              "Otevři CROSSLIVE a zkontroluj aktualizace. / Open CROSSLIVE and check for updates."
+          )
+
           payload = {
               "username": "CROSSLIVE Updates",
               "allowed_mentions": {"parse": []},
@@ -76,20 +143,41 @@ jobs:
                   "description": notes,
                   "color": 0x2BB673,
                   "fields": [
-                      {"name":"📥 Stáhnout / Download", "value":f"[Android APK]({url})"},
-                      {"name":"🔄 Aktualizace / Update", "value":update_text}
+                      {
+                          "name": "📥 Stáhnout / Download",
+                          "value": f"[Android APK]({download_page})"
+                      },
+                      {
+                          "name": "🔄 Aktualizace / Update",
+                          "value": update_text
+                      }
                   ],
-                  "footer": {"text": "CROSSLIVE • GitHub Release"}
+                  "footer": {
+                      "text": "CROSSLIVE • GitHub Release"
+                  }
               }]
           }
-          request = urllib.request.Request(webhook + "?wait=true", data=json.dumps(payload, ensure_ascii=False).encode(), headers={"Content-Type":"application/json","User-Agent":"CROSSLIVE-Release-Notifier/1.0"}, method="POST")
+
+          request = urllib.request.Request(
+              webhook + "?wait=true",
+              data=json.dumps(payload, ensure_ascii=False).encode(),
+              headers={
+                  "Content-Type": "application/json",
+                  "User-Agent": "CROSSLIVE-Release-Notifier/1.0"
+              },
+              method="POST"
+          )
+
           try:
               with urllib.request.urlopen(request, timeout=30) as response:
                   if response.status not in (200, 204):
                       raise SystemExit("Discord returned an unexpected status.")
+
           except urllib.error.HTTPError as error:
               raise SystemExit(f"Discord notification failed (HTTP {error.code}).")
+
           except (urllib.error.URLError, TimeoutError):
               raise SystemExit("Discord request failed; check the channel before sending again.")
+
           print("Discord release notification sent.")
           PY
